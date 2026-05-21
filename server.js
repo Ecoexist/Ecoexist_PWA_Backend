@@ -26,6 +26,13 @@ function initializeFirebase() {
         // Unescape any escaped quotes
         jsonString = jsonString.replace(/\\"/g, '"');
 
+        // If pasted JS file by mistake, extract JSON object (starts with {, ends with })
+        if (!jsonString.trim().startsWith('{')) {
+          const start = jsonString.indexOf('{');
+          const end = jsonString.lastIndexOf('}') + 1;
+          if (start !== -1 && end > start) jsonString = jsonString.slice(start, end);
+        }
+
         const serviceAccount = JSON.parse(jsonString);
         console.log('Successfully parsed service account from environment variable');
 
@@ -42,8 +49,8 @@ function initializeFirebase() {
 
         admin.initializeApp({
           credential: admin.credential.cert(serviceAccount),
-          databaseURL: `https://${process.env.FIREBASE_PROJECT_ID || 'wildlifetracker-4d28b'}.firebaseio.com`,
-          storageBucket: `${process.env.FIREBASE_PROJECT_ID || 'wildlifetracker-4d28b'}.firebasestorage.app`
+          databaseURL: `https://${process.env.FIREBASE_PROJECT_ID || 'ecoexist-app'}.firebaseio.com`,
+          storageBucket: `${process.env.FIREBASE_PROJECT_ID || 'ecoexist-app'}.firebasestorage.app`
         });
         console.log('Firebase Admin SDK initialized successfully with Storage');
 
@@ -63,17 +70,10 @@ function initializeFirebase() {
 // Initialize Firebase safely
 try {
   initializeFirebase();
-  // Access the named database
+  // Access the default Firestore database
   db = admin.firestore();
 
-  // Handle serverless environment where settings might already be configured
-  try {
-    db.settings({ databaseId: 'wildlifetracker-db' });
-  } catch (settingsError) {
-    console.log('Firebase settings already configured, continuing...');
-  }
-
-  console.log('Firebase initialized successfully');
+  console.log('Firebase initialized successfully (ecoexist-app)');
 
 } catch (error) {
   console.error('Failed to initialize Firebase:', error.message);
@@ -82,6 +82,30 @@ try {
 }
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+// Handle CORS preflight (OPTIONS) immediately - must run before any other middleware
+const corsOrigin = (origin) => {
+  if (!origin) return true;
+  if (origin === 'https://jonobenjamin.github.io' || origin.endsWith('.github.io')) return true;
+  if (['http://localhost:3000', 'http://localhost:5000', 'http://127.0.0.1:3000', 'http://127.0.0.1:5000'].includes(origin)) return true;
+  if (process.env.ALLOWED_ORIGINS?.split(',').map(o => o.trim()).includes(origin)) return true;
+  return false;
+};
+
+app.use((req, res, next) => {
+  const origin = req.get('origin');
+  if (req.method === 'OPTIONS') {
+    if (corsOrigin(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin || '*');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-api-key');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Max-Age', '86400');
+    return res.status(204).end();
+  }
+  next();
+});
 
 // Security middleware
 app.use(helmet());
@@ -101,7 +125,7 @@ const allowedOrigins = [
 app.use(cors({
   origin: (origin, cb) => {
     if (!origin) return cb(null, true);
-    if (allowedOrigins.includes(origin) || allowedOrigins.includes('*') || origin.endsWith('jonobenjamin.github.io')) {
+    if (allowedOrigins.includes(origin) || allowedOrigins.includes('*') || origin.endsWith('.github.io')) {
       return cb(null, true);
     }
     cb(null, false);
@@ -127,7 +151,7 @@ app.use(express.urlencoded({ extended: true }));
 // Root endpoint
 app.get('/', (req, res) => {
   res.json({
-    message: 'Wildlife Tracker API',
+    message: 'Ecoexist API',
     version: '1.0.0',
     endpoints: {
       health: '/health',
@@ -172,6 +196,14 @@ app.use('/api/fires', require('./api/fires')(db));
 app.use('/api/cron/fire-check', require('./api/cron-fire-check'));
 app.use('/api/water-monitoring', require('./api/water-monitoring')(db));
 app.use('/api/tracking', require('./api/tracking')(db));
+try {
+  app.use('/api/awt-data-firebase', require('./api/awt-data-firebase'));
+} catch (e) {
+  console.warn('awt-data-firebase not loaded:', e.message);
+  app.use('/api/awt-data-firebase', (req, res) => res.status(503).json({ error: 'AWT data API unavailable' }));
+}
+app.use('/api/meeting-reports', require('./api/meeting-reports')(db));
+app.use('/api/impacts', require('./api/impacts')(db));
 
 // Error handling middleware
 app.use((err, req, res, next) => {
